@@ -201,7 +201,7 @@ func TestRelayRefusesEventsOutsideTheGrant(t *testing.T) {
 	for msg, want := range map[string]string{
 		`{"type":"response.create","event_id":"e1"}`:                                                                                                    "unsupported_event",
 		`{"type":"session.update","event_id":"e1","session":{"type":"realtime"}}`:                                                                       "invalid_value",
-		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"big"}}}}}`:              "model_not_found",
+		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"big"}}}}}`:              "model_not_allowed",
 		`{"type":"session.update","event_id":"e1","Type":"input_audio_buffer.commit","session":{"type":"transcription"}}`:                               "field_not_allowed",
 		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","model":"big"}}`:                                                    "field_not_allowed",
 		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"m1","Model":"big"}}}}}`: "field_not_allowed",
@@ -255,10 +255,10 @@ func TestRelayQuotaCountsAudioNotTime(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		send(t, c, appendEvent(0.5))
 	}
-	if code, ce := readCut(t, c); code != "quota_exceeded" || ce.Code != 1008 || ce.Reason != "quota_exceeded" || len(up.got) != 4 {
+	if code, ce := readCut(t, c); code != "token_limit_exceeded" || ce.Code != 1008 || ce.Reason != "token_limit_exceeded" || len(up.got) != 4 {
 		t.Fatalf("%s %v forwarded=%d", code, ce, len(up.got))
 	}
-	if rec := waitUsage(t, g, 1)[0]; rec.AudioSeconds != 2 || rec.EndReason != "quota_exceeded" {
+	if rec := waitUsage(t, g, 1)[0]; rec.AudioSeconds != 2 || rec.EndReason != "token_limit_exceeded" {
 		t.Fatalf("usage: %+v", rec)
 	}
 	if _, resp, err := g.dialRelay(key, ""); err == nil || resp.StatusCode != 429 {

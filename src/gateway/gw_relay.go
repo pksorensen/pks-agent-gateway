@@ -313,7 +313,7 @@ func (rl *relay) inspect(typ websocket.MessageType, b []byte) (refuse []byte, en
 		model := at(s, "audio", "input", "transcription", "model")
 		named := model != nil && string(model) != "null"
 		if named && !contains(rl.op.Models, str(model)) {
-			return errorEvent("model_not_found", "model is not granted", id), nil
+			return errorEvent("model_not_allowed", "model is not granted", id), nil
 		}
 		if f := at(s, "audio", "input", "format"); f != nil && string(f) != "null" {
 			bps := formatRate(f)
@@ -339,7 +339,7 @@ func (rl *relay) inspect(typ websocket.MessageType, b []byte) (refuse []byte, en
 			return nil, &relayEnd{code: "model_required", msg: "name a model in session.update before sending audio"}
 		}
 		if !rl.spend(base64Len(ev["audio"])) {
-			return nil, &relayEnd{code: "quota_exceeded", msg: "audio seconds per day exceeded"}
+			return nil, &relayEnd{code: "token_limit_exceeded", msg: "audio seconds per day exceeded"}
 		}
 	default:
 		return errorEvent("unsupported_event", "event is not part of "+dialectOpenAITranscription, id), nil

@@ -38,7 +38,7 @@ Without a dialect nothing changes.
 6. **The grant is checked again every 5 seconds.** A key is checked in full. A
    token may expire during the session, so only what it maps to is re-read.
 7. **A cut is an `error` event and then close 1008** with the same code as reason:
-   `access_revoked`, `quota_exceeded`, `session_expired`, `model_required`,
+   `access_revoked`, `token_limit_exceeded`, `session_expired`, `model_required`,
    `invalid_event`. Usage records it as `endReason`.
 
 ## Measured 2026-12-22
