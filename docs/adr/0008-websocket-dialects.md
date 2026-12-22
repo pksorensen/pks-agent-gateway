@@ -25,10 +25,15 @@ Without a dialect nothing changes.
    `intent=transcription` and no `model`. Audio needs a model named in
    `session.update` first.
 4. **Only the dialect's events pass** (`session.update` of type `transcription`,
-   append, commit, clear). Anything else gets an `error` event. A transcription
+   append, commit, clear), and only with the members the dialect lists. Anything
+   else gets an `error` event. A message that names a member twice ends the session,
+   because the upstream might read the other one. Of the query only `model` and
+   `intent` are accepted, and of the headers only `User-Agent` and trace context
+   pass, so a caller cannot pick an account or join a call on the shared credential. A transcription
    grant is not a grant for a voice agent.
 5. **`"meter": "audio"` counts the audio sent,** rounded up per session, not the
-   time. Until the upstream confirms a new format, the lower byte rate counts.
+   time. Until the upstream confirms a new format, the lower byte rate counts,
+   and a second change has to wait.
    The day's quota is an audio budget and `maxSessionSeconds` still bounds the time.
 6. **The grant is checked again every 5 seconds.** A key is checked in full. A
    token may expire during the session, so only what it maps to is re-read.

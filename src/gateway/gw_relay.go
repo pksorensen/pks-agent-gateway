@@ -10,7 +10,6 @@ import (
 	"log"
 	"net/http"
 	"net/url"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -37,17 +36,34 @@ const (
 // upstreams take intent=transcription and refuse a model there, so the model
 // is checked here and dropped. session.update still has to name it.
 func transcriptionQuery(q url.Values, models []string) (string, *denial) {
+	for k := range q { // call_id, for one, attaches to a call someone else opened
+		if k != "model" && k != "intent" {
+			return "", &denial{http.StatusBadRequest, "query parameter is not allowed: only model and intent are"}
+		}
+	}
 	for _, m := range q["model"] {
 		if !contains(models, m) {
 			return "", &denial{http.StatusForbidden, "model is not granted"}
 		}
 	}
-	if i := q.Get("intent"); i != "" && i != "transcription" {
-		return "", &denial{http.StatusBadRequest, "this operation is transcription only"}
+	for _, i := range q["intent"] {
+		if i != "transcription" {
+			return "", &denial{http.StatusBadRequest, "this operation is transcription only"}
+		}
 	}
-	q.Del("model")
-	q.Set("intent", "transcription")
-	return q.Encode(), nil
+	return "intent=transcription", nil
+}
+
+// relayHeaders is what a caller's handshake may pass upstream. Others can
+// select an account, project or feature on the shared credential.
+func relayHeaders(h http.Header) http.Header {
+	out := http.Header{}
+	for _, k := range []string{"User-Agent", "Traceparent", "Tracestate"} {
+		if v := h.Values(k); len(v) > 0 {
+			out[k] = v
+		}
+	}
+	return out
 }
 
 // recheckGrant repeats authorization for an open session. A key is checked
@@ -97,7 +113,7 @@ type relay struct {
 	mu      sync.Mutex
 	audio   float64 // seconds sent
 	rate    int64   // bytes per second the upstream confirmed
-	pending int64   // lowest rate asked for since then, 0 = none
+	pending int64   // rate asked for and not yet answered, 0 = none
 }
 
 // relayEnd is why a session ends: a cut by the gateway (code set), or one side
@@ -111,14 +127,6 @@ type relayEnd struct {
 // serve dials the upstream, accepts the caller and relays until one side
 // closes or the gateway cuts. It returns the status to record.
 func (rl *relay) serve(w http.ResponseWriter, r, out *http.Request, rt http.RoundTripper) int {
-	for k := range out.Header {
-		if strings.HasPrefix(k, "Sec-Websocket-") || strings.HasPrefix(k, "X-Forwarded-") {
-			delete(out.Header, k)
-		}
-	}
-	for _, k := range []string{"Connection", "Upgrade", "Forwarded"} {
-		out.Header.Del(k)
-	}
 	// The upstream is dialed first, so its refusal is still an HTTP answer.
 	dctx, dcancel := context.WithTimeout(r.Context(), relayDialTimeout)
 	up, resp, err := websocket.Dial(dctx, out.URL.String(), &websocket.DialOptions{
@@ -246,9 +254,14 @@ func (rl *relay) fromUpstream(ctx context.Context, up, cl *websocket.Conn) relay
 		if err != nil {
 			return relayEnd{err: err}
 		}
-		if bytes.Contains(b, []byte(`"session.`)) {
+		if bytes.Contains(b, []byte(`"session.`)) || bytes.Contains(b, []byte(`"error"`)) {
 			ev := object(b)
-			if t := str(ev["type"]); t == "session.created" || t == "session.updated" {
+			switch str(ev["type"]) {
+			case "error": // a refused format is no longer pending
+				rl.mu.Lock()
+				rl.pending = 0
+				rl.mu.Unlock()
+			case "session.created", "session.updated":
 				if bps := formatRate(at(ev["session"], "audio", "input", "format")); bps > 0 {
 					rl.mu.Lock()
 					rl.rate, rl.pending = bps, 0
@@ -268,37 +281,60 @@ func (rl *relay) fromUpstream(ctx context.Context, up, cl *websocket.Conn) relay
 // for transcription is not a grant for a voice agent.
 func (rl *relay) inspect(typ websocket.MessageType, b []byte) (refuse []byte, end *relayEnd) {
 	ev := object(b)
-	if typ != websocket.MessageText || ev == nil {
-		return nil, &relayEnd{code: "invalid_event", msg: "messages must be JSON objects in text frames"}
+	if typ != websocket.MessageText || ev == nil || !uniqueKeys(b) {
+		return nil, &relayEnd{code: "invalid_event", msg: "messages must be JSON objects in text frames, without duplicate members"}
 	}
 	id := str(ev["event_id"])
 	switch t := str(ev["type"]); t {
 	case "input_audio_buffer.commit", "input_audio_buffer.clear":
+		if k := unlisted(b, "type", "event_id"); k != "" {
+			return errorEvent("field_not_allowed", k+" is not allowed", id), nil
+		}
 	case "session.update":
 		s := ev["session"]
+		for _, m := range []struct {
+			raw  json.RawMessage
+			keys []string
+		}{
+			{b, []string{"type", "event_id", "session"}},
+			{s, []string{"type", "audio", "include"}},
+			{at(s, "audio"), []string{"input"}},
+			{at(s, "audio", "input"), []string{"format", "transcription", "noise_reduction", "turn_detection"}},
+			{at(s, "audio", "input", "format"), []string{"type", "rate"}},
+			{at(s, "audio", "input", "transcription"), []string{"model", "language", "prompt"}},
+		} {
+			if k := unlisted(m.raw, m.keys...); k != "" {
+				return errorEvent("field_not_allowed", k+" is not allowed", id), nil
+			}
+		}
 		if k := str(at(s, "type")); k != "transcription" {
 			return errorEvent("invalid_value", "session.type must be transcription", id), nil
 		}
-		named := false
-		for _, path := range [][]string{{"audio", "input", "transcription", "model"}, {"model"}, {"input_audio_transcription", "model"}} {
-			raw := at(s, path...)
-			if raw == nil || string(raw) == "null" {
-				continue
-			}
-			if !contains(rl.op.Models, str(raw)) {
-				return errorEvent("model_not_found", "model is not granted", id), nil
-			}
-			named = named || len(path) == 4
+		model := at(s, "audio", "input", "transcription", "model")
+		named := model != nil && string(model) != "null"
+		if named && !contains(rl.op.Models, str(model)) {
+			return errorEvent("model_not_found", "model is not granted", id), nil
 		}
-		rl.modelNamed = rl.modelNamed || named
-		if bps := formatRate(at(s, "audio", "input", "format")); bps > 0 {
+		if f := at(s, "audio", "input", "format"); f != nil && string(f) != "null" {
+			bps := formatRate(f)
+			if bps == 0 {
+				return errorEvent("invalid_value", "audio format is not supported", id), nil
+			}
 			rl.mu.Lock()
-			if rl.pending == 0 || bps < rl.pending {
+			busy := rl.pending != 0 && rl.pending != bps
+			if !busy {
 				rl.pending = bps
 			}
 			rl.mu.Unlock()
+			if busy { // one unanswered change at a time, or the count loses track
+				return errorEvent("invalid_value", "wait for session.updated before changing the audio format again", id), nil
+			}
 		}
+		rl.modelNamed = rl.modelNamed || named
 	case "input_audio_buffer.append":
+		if k := unlisted(b, "type", "event_id", "audio"); k != "" {
+			return errorEvent("field_not_allowed", k+" is not allowed", id), nil
+		}
 		if !rl.modelNamed {
 			return nil, &relayEnd{code: "model_required", msg: "name a model in session.update before sending audio"}
 		}
@@ -348,6 +384,52 @@ func object(b []byte) map[string]json.RawMessage {
 		return nil
 	}
 	return m
+}
+
+// uniqueKeys reports whether no object in b names a member twice. Parsers
+// disagree on which one counts, and the bytes are forwarded as they came, so a
+// duplicate could show the upstream something other than what was checked.
+func uniqueKeys(b []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(b))
+	var seen []map[string]bool // one per open container, nil for an array
+	key := false               // the next string is a member name
+	for {
+		tok, err := dec.Token()
+		if err != nil {
+			return errors.Is(err, io.EOF)
+		}
+		switch v := tok.(type) {
+		case json.Delim:
+			switch v {
+			case '{':
+				seen, key = append(seen, map[string]bool{}), true
+				continue
+			case '[':
+				seen, key = append(seen, nil), false
+				continue
+			}
+			seen = seen[:len(seen)-1]
+		case string:
+			if key {
+				if seen[len(seen)-1][v] {
+					return false
+				}
+				seen[len(seen)-1][v], key = true, false
+				continue
+			}
+		}
+		key = len(seen) > 0 && seen[len(seen)-1] != nil
+	}
+}
+
+// unlisted returns a member of b that is not in keys, or "".
+func unlisted(b json.RawMessage, keys ...string) string {
+	for k := range object(b) {
+		if !contains(keys, k) {
+			return k
+		}
+	}
+	return ""
 }
 
 func at(b json.RawMessage, path ...string) json.RawMessage {

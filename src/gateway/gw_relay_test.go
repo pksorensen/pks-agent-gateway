@@ -174,7 +174,8 @@ func TestRelayModelInURL(t *testing.T) {
 	up := newRTUpstream(t)
 	g := newTestGateway(t, nil)
 	key := provisionStream(g, up.URL, relayOp(nil), nil)
-	for q, want := range map[string]int{"?model=other": 403, "?model=m1&model=other": 403, "?model=m1&intent=conversation": 400} {
+	for q, want := range map[string]int{"?model=other": 403, "?model=m1&model=other": 403, "?model=m1&intent=conversation": 400, "?call_id=rtc_1": 400,
+		"?intent=transcription&intent=conversation": 400} {
 		if _, resp, err := g.dialRelay(key, q); err == nil || resp == nil || resp.StatusCode != want {
 			t.Fatalf("%s: %v %v", q, resp, err)
 		}
@@ -201,8 +202,10 @@ func TestRelayRefusesEventsOutsideTheGrant(t *testing.T) {
 		`{"type":"response.create","event_id":"e1"}`:                                                                                                    "unsupported_event",
 		`{"type":"session.update","event_id":"e1","session":{"type":"realtime"}}`:                                                                       "invalid_value",
 		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"big"}}}}}`:              "model_not_found",
-		`{"type":"session.update","event_id":"e1","Type":"input_audio_buffer.commit","session":{"type":"transcription","model":"big"}}`:                 "model_not_found",
-		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"big","Model":"m1"}}}}}`: "model_not_found",
+		`{"type":"session.update","event_id":"e1","Type":"input_audio_buffer.commit","session":{"type":"transcription"}}`:                               "field_not_allowed",
+		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","model":"big"}}`:                                                    "field_not_allowed",
+		`{"type":"session.update","event_id":"e1","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"m1","Model":"big"}}}}}`: "field_not_allowed",
+		`{"type":"input_audio_buffer.append","event_id":"e1","audio":"AAAA","service_tier":"priority"}`:                                                 "field_not_allowed",
 	} {
 		send(t, c, msg)
 		_, out := readText(t, c)
@@ -213,9 +216,19 @@ func TestRelayRefusesEventsOutsideTheGrant(t *testing.T) {
 	if len(up.got) != 0 {
 		t.Fatalf("refused event reached the upstream: %s", <-up.got)
 	}
-	send(t, c, "not json")
-	if code, ce := readCut(t, c); code != "invalid_event" || ce.Code != 1008 {
-		t.Fatalf("%s %v", code, ce)
+	_ = c.CloseNow()
+	for _, msg := range []string{
+		"not json",
+		`{"type":"response.create","type":"input_audio_buffer.commit"}`,
+		`{"type":"input_audio_buffer.append","audio":"` + strings.Repeat("A", 4000) + `","audio":"AAAA"}`,
+		`{"type":"input_audio_buffer.append","audio":"AAAA","\u0061udio":"AAAA"}`,
+		`{"type":"session.update","session":{"type":"transcription","audio":{"input":{"transcription":{"model":"big","model":"m1"}}}}}`,
+	} {
+		c := openRelay(t, g, up, key)
+		send(t, c, msg)
+		if code, ce := readCut(t, c); code != "invalid_event" || ce.Code != 1008 || len(up.got) != 0 {
+			t.Fatalf("%.80s: %s %v forwarded=%d", msg, code, ce, len(up.got))
+		}
 	}
 }
 
@@ -260,6 +273,23 @@ func TestRelayUnconfirmedFormat(t *testing.T) {
 	rl.inspect(websocket.MessageText, []byte(appendEvent(3)))
 	if n := rl.audioSeconds(); n != 3 {
 		t.Fatalf("charged %d s, want 3", n)
+	}
+	if refuse, _ := rl.inspect(websocket.MessageText, []byte(update16k)); refuse == nil {
+		t.Fatal("a second change was let through while the first is unanswered")
+	}
+}
+
+func TestUniqueKeys(t *testing.T) {
+	for in, want := range map[string]bool{
+		`{"a":1,"b":{"a":1},"c":[{"a":1},{"a":2},"a","a"]}`: true,
+		`{"a":"a","b":["b"],"c":null}`:                      true,
+		`{"a":1,"a":1}`:                                     false,
+		`{"x":[1,{"a":[],"b":{},"a":2}]}`:                   false,
+		`{"x":{},"y":[],"x":0}`:                             false,
+	} {
+		if uniqueKeys([]byte(in)) != want {
+			t.Errorf("%s: want %v", in, want)
+		}
 	}
 }
 

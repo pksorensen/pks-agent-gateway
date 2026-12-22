@@ -99,7 +99,7 @@ func (l *Lane) serveStream(w http.ResponseWriter, r *http.Request, st *GatewaySt
 		if metered {
 			rl.budget = s.audioLeft
 		}
-		out := &http.Request{URL: &url.URL{}, Header: r.Header.Clone()}
+		out := &http.Request{URL: &url.URL{}, Header: relayHeaders(r.Header)}
 		rewriteUpstream(out, target, rest, query, cred, inject, rt != nil, rec)
 		if rt == nil {
 			rt = l.transport
