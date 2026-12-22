@@ -73,6 +73,12 @@ type Operation struct {
 	// MaxSessionSeconds (0 = 300) bounds the session.
 	WebSocket         bool  `json:"websocket,omitempty"`
 	MaxSessionSeconds int64 `json:"maxSessionSeconds,omitempty"`
+	// Dialect makes the gateway read the frames of a WebSocket operation
+	// (ADR 0008) instead of splicing the connections. Meter "audio" then
+	// charges the audio sent. Models lists what a caller may name; it is
+	// required with a dialect.
+	Dialect string   `json:"dialect,omitempty"`
+	Models  []string `json:"models,omitempty"`
 }
 
 type McpSource string
@@ -188,10 +194,13 @@ type UsageRecord struct {
 	BytesIn      int64     `json:"bytesIn"`
 	BytesOut     int64     `json:"bytesOut"`
 	// AudioSeconds is the estimate charged at admission (metered ops only);
-	// for a WebSocket operation, the session's wall-clock seconds.
+	// for a WebSocket operation, the session's wall-clock seconds, or with a
+	// dialect the seconds of audio sent.
 	AudioSeconds int64 `json:"audioSeconds,omitempty"`
 	// DurationMs is how long an upgraded WebSocket session stayed open.
 	DurationMs int64 `json:"durationMs,omitempty"`
+	// EndReason is why the gateway cut a session with a dialect.
+	EndReason string `json:"endReason,omitempty"`
 }
 
 var errNotFound = errors.New("not found")

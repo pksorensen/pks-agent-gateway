@@ -346,6 +346,12 @@ func validateOperation(op *Operation) error {
 	if op.MaxSessionSeconds < 0 || (op.MaxSessionSeconds > 0 && !op.WebSocket) {
 		return fmt.Errorf("operation %s: maxSessionSeconds needs websocket and must be >= 0", op.ID)
 	}
+	if op.Dialect != "" && (op.Dialect != dialectOpenAITranscription || !op.WebSocket) {
+		return fmt.Errorf("operation %s: dialect must be empty or %q, and needs websocket", op.ID, dialectOpenAITranscription)
+	}
+	if (op.Dialect != "") != (len(op.Models) > 0) || contains(op.Models, "") {
+		return fmt.Errorf("operation %s: dialect and models (non-empty names) go together", op.ID)
+	}
 	return nil
 }
 

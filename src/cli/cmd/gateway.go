@@ -197,11 +197,14 @@ func opCommands() *cobra.Command {
 	bps := put.Flags().Int64("audio-bytes-per-second", 0, "audio estimate rate (0 = 32000, 16 kHz PCM16 mono)")
 	ws := put.Flags().Bool("websocket", false, `GET only: the operation is a WebSocket upgrade; --meter audio then charges session seconds`)
 	maxSession := put.Flags().Int64("max-session-seconds", 0, "websocket session cap (0 = 300)")
+	dialect := put.Flags().String("dialect", "", `websocket: read the frames as this protocol ("openai.realtime.transcription"); needs --models`)
+	models := put.Flags().StringSlice("models", nil, "model names a caller may use with --dialect")
 	put.RunE = run("PUT", func(a []string) string { return "/api/v1/apis/" + esc(a[0]) + "/operations/" + esc(a[1]) },
 		func(_ *cobra.Command, a []string) (any, error) {
 			body := map[string]any{"method": strings.ToUpper(a[2]), "path": a[3], "summary": *summary,
 				"maxBodyBytes": *maxBody, "meter": *meter, "audioBytesPerSecond": *bps,
-				"websocket": *ws, "maxSessionSeconds": *maxSession}
+				"websocket": *ws, "maxSessionSeconds": *maxSession,
+				"dialect": *dialect, "models": *models}
 			if *schema != "" {
 				b, err := os.ReadFile(*schema)
 				if err != nil {

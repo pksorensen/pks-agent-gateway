@@ -40,13 +40,16 @@ type Lane struct {
 	// operations without maxBodyBytes (-1 there = no cap).
 	limits         *usageLimiter
 	defaultMaxBody int64
+	// recheckEvery is how often an open session with a dialect re-checks its
+	// grant (ADR 0008).
+	recheckEvery time.Duration
 	// transport reaches http(s) upstreams; nil = http.DefaultTransport.
 	transport http.RoundTripper
 }
 
 func NewLane(root *GatewayRoot, creds *CredentialResolver) *Lane {
 	return &Lane{root: root, hub: newConnectorHub(), creds: creds, now: time.Now,
-		limits: newUsageLimiter(), defaultMaxBody: defaultMaxBodyBytes}
+		limits: newUsageLimiter(), defaultMaxBody: defaultMaxBodyBytes, recheckEvery: 5 * time.Second}
 }
 
 // grant is the outcome of a successful authorization.
@@ -56,6 +59,9 @@ type grant struct {
 	principal *Principal
 	bundle    *Bundle
 }
+
+// authorizer checks the caller's credential against a target.
+type authorizer = func(covers func(*Bundle) bool) (*grant, *denial)
 
 type denial struct {
 	status int
@@ -175,7 +181,7 @@ func (l *Lane) ServeAPI(w http.ResponseWriter, r *http.Request) {
 	rest := "/" + r.PathValue("rest")
 
 	// A gwk_ key, or (when configured) an Entra app-only access token.
-	var authorize func(covers func(*Bundle) bool) (*grant, *denial)
+	var authorize authorizer
 	if key, ok := presentedGatewayKey(r); ok {
 		authorize = func(covers func(*Bundle) bool) (*grant, *denial) { return l.authorizeKey(st, key, covers) }
 	} else if tok, ok := bearerEntraToken(r); ok && l.entra != nil {
@@ -210,7 +216,7 @@ func (l *Lane) ServeAPI(w http.ResponseWriter, r *http.Request) {
 	rec := UsageRecord{Subscription: g.sub.ID, Principal: g.principal.ID, Bundle: g.bundle.ID,
 		Api: api.ID, Operation: op.ID, Method: r.Method}
 	if op.WebSocket {
-		l.serveStream(w, r, st, g, api, op, rest, rec, start)
+		l.serveStream(w, r, st, g, authorize, api, op, rest, rec, start)
 		return
 	}
 
@@ -286,23 +292,12 @@ func (l *Lane) proxy(api *Api, op *Operation, rest, rawQuery string, target *url
 		Transport:     rt, // nil = default; a yamux stream for runner:// upstreams
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.SetURL(target)
-			pr.Out.URL.Path = joinURLPath(target.Path, rest)
-			pr.Out.URL.RawPath = ""
-			pr.Out.URL.RawQuery = rawQuery
-			pr.Out.Host = target.Host
-			stripPresentedCredentials(pr.Out.Header)
-			pr.Out.Header.Del("Cookie")
+			rewriteUpstream(pr.Out, target, rest, rawQuery, cred, inject, runner, rec)
 			if !op.WebSocket {
 				// ReverseProxy re-adds these for any upgrade; only a declared
 				// WebSocket operation may switch protocols.
 				pr.Out.Header.Del("Upgrade")
 				pr.Out.Header.Del("Connection")
-			}
-			if cred != "" {
-				inject.apply(pr.Out, cred)
-			}
-			if runner {
-				pr.Out.Header.Set(gatewayContextHeader, gatewayContext(rec))
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
@@ -315,6 +310,25 @@ func (l *Lane) proxy(api *Api, op *Operation, rest, rawQuery string, target *url
 			log.Printf("lane: api=%s op=%s: upstream request failed", api.ID, op.ID)
 			jsonError(w, "upstream request failed", http.StatusBadGateway)
 		},
+	}
+}
+
+// rewriteUpstream points out at the declared upstream path, strips what the
+// caller presented and injects the API's credential. Every data-plane request
+// (proxied or dialed) goes through it.
+func rewriteUpstream(out *http.Request, target *url.URL, rest, rawQuery, cred string, inject Injection, runner bool, rec UsageRecord) {
+	out.URL.Scheme, out.URL.Host = target.Scheme, target.Host
+	out.URL.Path = joinURLPath(target.Path, rest)
+	out.URL.RawPath = ""
+	out.URL.RawQuery = rawQuery
+	out.Host = target.Host
+	stripPresentedCredentials(out.Header)
+	out.Header.Del("Cookie")
+	if cred != "" {
+		inject.apply(out, cred)
+	}
+	if runner {
+		out.Header.Set(gatewayContextHeader, gatewayContext(rec))
 	}
 }
 

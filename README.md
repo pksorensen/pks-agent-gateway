@@ -260,6 +260,9 @@ with the same credential injection. It is admitted against rpm,
 `limits.maxStreams` (default 2) and the remaining audio quota, cut at
 `maxSessionSeconds` (default 300), and with `"meter": "audio"` charged its
 wall-clock seconds.
+With `"dialect": "openai.realtime.transcription"` and `models` the gateway reads the
+frames (ADR 0008): it checks the model, charges the audio sent, re-checks the grant
+every 5 s and ends a session with an `error` event and close 1008.
 Runbook: [docs/deploy/arvo-coolify.md](docs/deploy/arvo-coolify.md).
 
 End-to-end check with real processes, a local echo upstream and a real

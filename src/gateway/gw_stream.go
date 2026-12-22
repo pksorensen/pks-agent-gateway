@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -38,13 +39,22 @@ func headerHasToken(h http.Header, name, token string) bool {
 	return false
 }
 
-func (l *Lane) serveStream(w http.ResponseWriter, r *http.Request, st *GatewayStore, g *grant, api *Api, op *Operation, rest string, rec UsageRecord, start time.Time) {
+func (l *Lane) serveStream(w http.ResponseWriter, r *http.Request, st *GatewayStore, g *grant, authorize authorizer, api *Api, op *Operation, rest string, rec UsageRecord, start time.Time) {
 	if !isWebSocketUpgrade(r) {
 		w.Header().Set("Upgrade", "websocket")
 		w.Header().Set("Connection", "Upgrade")
 		jsonError(w, "websocket operation: send a WebSocket upgrade request", http.StatusUpgradeRequired)
 		l.record(st, rec, http.StatusUpgradeRequired, start, 0)
 		return
+	}
+	query := r.URL.RawQuery
+	if op.Dialect != "" {
+		var d *denial
+		if query, d = transcriptionQuery(r.URL.Query(), op.Models); d != nil {
+			jsonError(w, d.msg, d.status)
+			l.record(st, rec, d.status, start, 0)
+			return
+		}
 	}
 	metered := op.Meter == meterAudio
 	s, d, retryAfter := l.limits.admitStream(st, g.principal, l.now(), metered)
@@ -61,7 +71,7 @@ func (l *Lane) serveStream(w http.ResponseWriter, r *http.Request, st *GatewaySt
 	if maxSession <= 0 {
 		maxSession = defaultMaxSessionSeconds
 	}
-	if s.audioLeft > 0 && s.audioLeft < maxSession {
+	if op.Dialect == "" && s.audioLeft > 0 && s.audioLeft < maxSession {
 		maxSession = s.audioLeft // a session cannot outrun today's quota
 	}
 
@@ -80,6 +90,30 @@ func (l *Lane) serveStream(w http.ResponseWriter, r *http.Request, st *GatewaySt
 	}
 	if err != nil {
 		jsonError(w, "api upstream misconfigured", http.StatusBadGateway)
+		return
+	}
+
+	if op.Dialect != "" {
+		rl := &relay{l: l, op: op, budget: -1, maxSession: time.Duration(maxSession) * time.Second,
+			recheck: func() *denial { return l.recheckGrant(st, r, authorize, g, api.ID, op.ID) }}
+		if metered {
+			rl.budget = s.audioLeft
+		}
+		out := &http.Request{URL: &url.URL{}, Header: r.Header.Clone()}
+		rewriteUpstream(out, target, rest, query, cred, inject, rt != nil, rec)
+		if rt == nil {
+			rt = l.transport
+		}
+		status := rl.serve(w, r, out, rt)
+		if status == http.StatusSwitchingProtocols {
+			rec.DurationMs = l.now().Sub(rl.opened).Milliseconds()
+			rec.BytesIn, rec.EndReason = rl.bytesIn.Load(), rl.endReason
+			if metered {
+				charged = rl.audioSeconds()
+				rec.AudioSeconds = charged
+			}
+		}
+		l.record(st, rec, status, start, rl.bytesOut.Load())
 		return
 	}
 

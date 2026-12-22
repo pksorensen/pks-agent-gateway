@@ -87,8 +87,10 @@ through). See README.
   do not remove it.
 - **WebSocket operations (ADR 0007, `gw_stream.go`).** Only an operation with
   `websocket: true` may upgrade. `Rewrite` drops `Upgrade`/`Connection` for
-  every other operation. The splice is the stdlib ReverseProxy's: never parse
-  or log frames. Admission (`admitStream`: rpm, maxStreams, quota left) happens
+  every other operation. Without a `dialect` the splice is the stdlib ReverseProxy's:
+  never parse frames there. With one (ADR 0008, `gw_relay.go`) the gateway reads
+  them: forward the original bytes, match JSON keys exactly (`object`, never a
+  struct), and never log content or the dial error. Admission (`admitStream`: rpm, maxStreams, quota left) happens
   before `credentialFor`. The session bound is a context deadline, and
   ReverseProxy closes both connections when it fires. `release` must run on
   every path after admission, or the principal leaks a stream slot.
