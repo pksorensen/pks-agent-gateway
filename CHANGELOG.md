@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.5.0](https://github.com/pksorensen/pks-agent-gateway/compare/pks-agent-gateway-v1.4.0...pks-agent-gateway-v1.5.0) (2026-12-22)
+
+
+### Features
+
+* **gateway:** opt-in dialect that reads realtime transcription frames ([ea2067e](https://github.com/pksorensen/pks-agent-gateway/commit/ea2067eca6d7cd7d0da7ded6c3b368cc5c6a947e))
+
+
+### Bug Fixes
+
+* **gateway:** refuse duplicate and unlisted members in a realtime session ([33a3a26](https://github.com/pksorensen/pks-agent-gateway/commit/33a3a266c81400ab5264d462176c31f53f59e2e9))
+* **gateway:** use the AI Platform Protocol's codes when a realtime session is refused ([b5f17c0](https://github.com/pksorensen/pks-agent-gateway/commit/b5f17c095871dea4b5f941069b7418b82c35af9a))
+
 ## [1.4.0](https://github.com/pksorensen/pks-agent-gateway/compare/pks-agent-gateway-v1.3.0...pks-agent-gateway-v1.4.0) (2026-10-17)
 
 
